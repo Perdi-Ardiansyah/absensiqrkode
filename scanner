@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+<title>Scan Absensi</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/tailwindcss/2.2.19/tailwind.min.css"></script>
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<style>
+  body { font-family: 'Segoe UI', system-ui, sans-serif; background:#0B1220; }
+  #qr-reader { border-radius: 16px; overflow: hidden; }
+  #qr-reader video { border-radius: 16px; }
+  #qr-reader__dashboard_section_csr button { display:none !important; }
+  #qr-reader__status_span { display:none !important; }
+  .pulse-ring {
+    animation: pulse 1.6s ease-out infinite;
+  }
+  @keyframes pulse {
+    0% { box-shadow: 0 0 0 0 rgba(56,189,248,0.5); }
+    100% { box-shadow: 0 0 0 14px rgba(56,189,248,0); }
+  }
+  .flash-success { animation: flashGreen 0.6s ease; }
+  .flash-error { animation: flashRed 0.6s ease; }
+  @keyframes flashGreen { 0%{background:#052e1a;} 100%{background:transparent;} }
+  @keyframes flashRed { 0%{background:#3b0a0a;} 100%{background:transparent;} }
+</style>
+</head>
+<body class="min-h-screen text-slate-100 flex flex-col items-center px-4 py-6">
+
+  <div class="w-full max-w-sm">
+    <!-- Header -->
+    <div class="text-center mb-5">
+      <div class="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-sky-500/10 border border-sky-400/30 mb-3 pulse-ring">
+        <svg xmlns="http://www.w3.org/2000/svg" class="w-6 h-6 text-sky-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M4 4h4v4H4V4zm12 0h4v4h-4V4zM4 16h4v4H4v-4zm7-12h2v2h-2V4zm0 4h2v2h-2V8zm4-4h2v2h-2V4zm4 4h-2v2h2V8zm-8 4h2v2h-2v-2zm4 0h2v2h-2v-2zm4 0h2v2h-2v-2zm-8 4h2v2h-2v-2zm4 4h2v2h-2v-2zm4-4h2v2h-2v-2zm0 4h2v2h-2v-2z"/>
+        </svg>
+      </div>
+      <h1 class="text-lg font-semibold tracking-tight">Scan Absensi</h1>
+      <p class="text-xs text-slate-400 mt-1">Arahkan kamera ke QR Code siswa</p>
+    </div>
+
+    <!-- Kotak Scanner -->
+    <div id="qr-reader" class="w-full border border-slate-700"></div>
+
+    <!-- Status Card -->
+    <div id="status-card" class="mt-4 rounded-2xl border border-slate-700 bg-slate-800/60 backdrop-blur px-4 py-4 min-h-[84px] flex items-center gap-3 transition-colors">
+      <div id="status-icon" class="shrink-0 w-9 h-9 rounded-full bg-slate-700 flex items-center justify-center text-lg">🔎</div>
+      <div class="flex-1 min-w-0">
+        <p id="status-title" class="text-sm font-medium text-slate-200">Menunggu QR Code...</p>
+        <p id="status-desc" class="text-xs text-slate-400 mt-0.5">Pastikan izin kamera sudah diaktifkan</p>
+      </div>
+    </div>
+
+    <p class="text-center text-[11px] text-slate-500 mt-4">Sistem Absensi QR &middot; Google Sheets</p>
+  </div>
+
+<script>
+  // ====== KONFIGURASI ======
+  const GAS_URL = "https://script.google.com/macros/s/AKfycby67Wl3jrfQ-Av_FM9y9G8KLEvjx-Ov_fvl1OdyrIKxAf1m2rSK_E-kC-BDEbN1Vrbz/exec"; // Ganti dengan URL deployment Apps Script
+  const SCAN_COOLDOWN_MS = 4000; // jeda antar scan agar tidak spam
+
+  const statusCard  = document.getElementById("status-card");
+  const statusIcon  = document.getElementById("status-icon");
+  const statusTitle = document.getElementById("status-title");
+  const statusDesc  = document.getElementById("status-desc");
+
+  let isProcessing = false;
+  let lastScannedText = null;
+  let cooldownTimer = null;
+
+  function setStatus(state, title, desc) {
+    statusTitle.textContent = title;
+    statusDesc.textContent = desc;
+
+    statusCard.classList.remove("flash-success", "flash-error");
+    void statusCard.offsetWidth; // reset animasi
+
+    if (state === "loading") {
+      statusIcon.textContent = "⏳";
+      statusIcon.className = "shrink-0 w-9 h-9 rounded-full bg-sky-500/20 flex items-center justify-center text-lg";
+    } else if (state === "success") {
+      statusIcon.textContent = "✅";
+      statusIcon.className = "shrink-0 w-9 h-9 rounded-full bg-emerald-500/20 flex items-center justify-center text-lg";
+      statusCard.classList.add("flash-success");
+    } else if (state === "duplicate") {
+      statusIcon.textContent = "⚠️";
+      statusIcon.className = "shrink-0 w-9 h-9 rounded-full bg-amber-500/20 flex items-center justify-center text-lg";
+      statusCard.classList.add("flash-error");
+    } else if (state === "error") {
+      statusIcon.textContent = "❌";
+      statusIcon.className = "shrink-0 w-9 h-9 rounded-full bg-red-500/20 flex items-center justify-center text-lg";
+      statusCard.classList.add("flash-error");
+    } else {
+      statusIcon.textContent = "🔎";
+      statusIcon.className = "shrink-0 w-9 h-9 rounded-full bg-slate-700 flex items-center justify-center text-lg";
+    }
+  }
+
+  // Kirim data NIS ke Google Apps Script
+  async function kirimAbsensi(nis) {
+    setStatus("loading", "Mengirim data...", "NIS: " + nis);
+    try {
+      const res = await fetch(GAS_URL, {
+        method: "POST",
+        // Content-Type text/plain dipakai agar request dianggap "simple request"
+        // oleh browser sehingga tidak memicu preflight OPTIONS yang gagal di GAS.
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify({ nis: nis })
+      });
+
+      const result = await res.json();
+
+      if (result.status === "success") {
+        setStatus("success", "Absen berhasil", (result.data?.nama || "NIS " + nis) + " - " + (result.data?.waktu || ""));
+      } else if (result.status === "duplicate") {
+        setStatus("duplicate", "Sudah absen", result.message);
+      } else {
+        setStatus("error", "Gagal menyimpan", result.message || "Terjadi kesalahan pada server");
+      }
+    } catch (err) {
+      setStatus("error", "Koneksi gagal", "Periksa jaringan internet lalu coba lagi");
+    } finally {
+      isProcessing = false;
+    }
+  }
+
+  // Callback saat QR berhasil terbaca
+  function onScanSuccess(decodedText) {
+    if (isProcessing) return;
+
+    // Cegah scan berulang untuk kode yang sama dalam waktu singkat
+    if (decodedText === lastScannedText) return;
+
+    isProcessing = true;
+    lastScannedText = decodedText;
+
+    kirimAbsensi(decodedText.trim());
+
+    clearTimeout(cooldownTimer);
+    cooldownTimer = setTimeout(() => { lastScannedText = null; }, SCAN_COOLDOWN_MS);
+  }
+
+  function onScanFailure() {
+    // Sengaja dikosongkan: dipanggil terus-menerus saat tidak ada QR terdeteksi
+  }
+
+  // Inisialisasi kamera & scanner
+  const html5QrCode = new Html5Qrcode("qr-reader");
+  const config = { fps: 10, qrbox: { width: 240, height: 240 }, aspectRatio: 1.0 };
+
+  html5QrCode.start(
+    { facingMode: "environment" }, // kamera belakang
+    config,
+    onScanSuccess,
+    onScanFailure
+  ).catch((err) => {
+    setStatus("error", "Kamera tidak bisa diakses", "Izinkan akses kamera pada browser HP Anda");
+  });
+</script>
+</body>
+</html>
